@@ -16,7 +16,7 @@
   // Betulkan huruf yang tersalah baca dalam nombor
   const digits = s => s.replace(/[Oo]/g, "0").replace(/[Il|]/g, "1").replace(/[S]/g, "5").replace(/[B]/g, "8");
   const clean = s => (s || "").replace(/[“”"©®~_|{}\[\]«»]/g, " ").replace(/\s+/g, " ").replace(/^[^A-Za-z0-9(]+/, "").replace(/[^A-Za-z0-9).&]+$/, "").trim();
- 
+
   function monthNum(w) {
     w = (w || "").toUpperCase().replace(/[^A-Z]/g, "");
     if (BULAN[w]) return BULAN[w];
@@ -32,7 +32,7 @@
     if (m) { const mo = monthNum(m[2]); if (mo) return iso(m[1], mo, m[3]); }
     return null;
   }
- 
+
   // No. SSM format lama: JM0968547-V, 003654347-H, CT0168708-U, IP0623505-T
   function oldSsm(s) {
     const re = /\b([A-Z]{0,3})\s?([0-9OoIl]{5,10})\s?[-–]\s?([A-Z])\b/g;
@@ -69,7 +69,7 @@
     const mm = +n.slice(2, 4), dd = +n.slice(4, 6);
     return mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31;
   }
- 
+
   function detect(text) {
     const t = text.toUpperCase();
     const ssm = /SURUHANJAYA|PENDAFTARAN PERNIAGAAN|BORANG [A-Z]|KAEDAH|PERAKUAN|EZBIZ|COMPANIES COMM/.test(t);
@@ -79,7 +79,7 @@
     if (ssm && pbt) return /PERAKUAN|BORANG/.test(t) ? "ssm" : "pbt";
     return null;
   }
- 
+
   function parseSsm(text) {
     const lines = text.split(/\n/).map(l => l.trim()).filter(Boolean);
     const out = {};
@@ -107,7 +107,7 @@
     if (c) out.cawangan = c[1];
     return out;
   }
- 
+
   // Ambil perkataan HURUF BESAR di awal sahaja; buang bunyi OCR di hujung
   function upperRun(v) {
     if (!v) return v;
@@ -119,7 +119,7 @@
     }
     return out.join(" ").replace(/[.,]+$/, "") || v;
   }
- 
+
   const LABEL_CUT = /\s+(?:NO\s?\.?\s?(?:PETAK|BIL|FAIL|SIRI)|LOKASI|TARIKH|TEMPOH)\b.*$/i;
   function after(line, re) {
     const m = line.match(re);
@@ -128,7 +128,7 @@
     v = v.replace(LABEL_CUT, "");
     return clean(v);
   }
- 
+
   function parsePbt(text) {
     const lines = text.split(/\n/).map(l => l.trim()).filter(Boolean);
     const out = {};
@@ -184,9 +184,71 @@
     if (mj) out.majlis = clean(mj[0]).replace(/\s+(BANGUNAN|JALAN|NO)\b.*$/i, "");
     return out;
   }
- 
-  const api = { detect, parseSsm, parsePbt, dateFrom, oldSsm, newSsm };
+
+  // Papan tanda: terima baris OCR {text, h}. Utama: jalur "DIMILIKI OLEH: NAMA 2024xxxxxxxx (xxxxxxx-X)".
+  function signNorm(t) {
+    return (t || "").replace(/[（［]/g, "(").replace(/[）］]/g, ")").replace(/[·•：]/g, m => (m === "：" ? ":" : " "))
+      .replace(/(?<=\d)[Oo](?=[\dOo-])|(?<=[\d(])[Oo](?=\d)/g, "0").replace(/(?<=[A-Z])0(?=[A-Z])/g, "O")
+      .replace(/\s+/g, " ").trim();
+  }
+  function signNos(t) {
+    const r = {};
+    const m = t.match(/(?<!\d)((?:19[5-9]\d|20[0-4]\d)0[1-6]\d{6})/);
+    if (m) { r.no_baru = m[1]; t = t.replace(m[1], " "); }
+    const o = t.match(/\(\s*([A-Z]{0,3})\s?(\d{4,10})\s*[-–~]\s*([A-Z])\b/i) || t.match(/(?<![A-Z\d])([A-Z]{0,2})(\d{4,10})\s*[-–]\s*([A-Z])\b/i);
+    if (o) {
+      let pre = o[1].toUpperCase();
+      if (pre.length === 2 && pre[1] === "M" && /[9T1I]/.test(pre[0])) pre = "J" + pre[1];
+      r.no_lama = `${pre}${o[2]}-${o[3].toUpperCase()}`;
+    }
+    return r;
+  }
+  function tidyName(n) {
+    return n.toUpperCase().replace(/\s*-\s*&\s*/g, " & ").replace(/^[\s:;.,-]+|[\s:;.,(-]+$/g, "")
+      .replace(/\bSDN\s*\.?\s*BHD\b\.?/g, "SDN. BHD.").replace(/(\S)(SDN\. BHD\.)/g, "$1 $2")
+      .replace(/(\S)(BERHAD|ENTERPRISE|TRADING|RESOURCES)\b/g, "$1 $2")
+      .replace(/[^A-Z0-9&.'()\/@ -]/g, "").replace(/\s+/g, " ").trim();
+  }
+  function parseSign(lines) {
+    const out = {};
+    const L = lines.map(l => ({ text: signNorm(l.text), h: l.h || 0 }))
+      .filter(l => l.text.replace(/[^A-Za-z0-9]/g, "").length >= 3);
+    const flat = L.map(l => l.text).join("\n");
+    // 1) Jalur pemilik
+    const oi = L.findIndex(l => /(?:D?I?MIL[I1L]K[I1L\]|)]?|MILIK)\s*[O0]LE[HN]/i.test(l.text));
+    if (oi >= 0) {
+      let rest = L[oi].text.replace(/^.*?(?:MIL[I1L]K[I1L\]|)]?|MILIK)\s*[O0]LE[HN]\s*[:;.\\|]?\s*/i, "");
+      const tail = [rest].concat(L.slice(oi + 1, oi + 3).filter(l => /\d{5,}|\(/.test(l.text)).map(l => l.text)).join(" ");
+      Object.assign(out, signNos(tail));
+      const cut = rest.search(/\(|(?:19|20)\d{6,}|\d{6,}/);
+      const nm = tidyName(cut >= 0 ? rest.slice(0, cut) : rest);
+      if (nm.replace(/[^A-Z]/g, "").length >= 3) out.nama = nm.slice(0, 80);
+    }
+    if (!out.no_baru || !out.no_lama) {
+      const n = signNos(flat);
+      if (!out.no_baru && n.no_baru) out.no_baru = n.no_baru;
+      if (!out.no_lama && n.no_lama) out.no_lama = n.no_lama;
+    }
+    if (!out.no_lama) { const b = bracketSsm(flat); if (b) out.no_lama = b; }
+    // Telefon Malaysia: 01x-xxx xxxx atau 0x-xxx xxxx (bukan no. SSM lama 00xxxxxxx-X)
+    const tm = flat.match(/(?:TEL|HP|H\/P|PHONE|WS|WHATSAPP|CALL)?\W{0,3}\b(0[1-9]\d?)[\s.-]*(\d{3,4})[\s.-]*(\d{4})\b(?![-–]\s?[A-Z])/i);
+    if (tm && !(out.no_baru || "").includes(tm[1] + tm[2] + tm[3])) out.tel = `${tm[1]}-${tm[2]}${tm[3]}`;
+    const addr = L.find(l => /(JALAN|JLN|TAMAN|LOT|LORONG|BATU)\b/i.test(l.text) && /\d/.test(l.text));
+    if (addr) out.alamat = clean(addr.text).toUpperCase();
+    // 2) Tiada jalur pemilik: guna tulisan paling besar
+    if (!out.nama) {
+      const isInfo = t => /PENDAFTARAN|\bSSM\b|\bTEL\b|\bHP\b|H\/P|WHATSAPP|\d{6,}|JALAN|JLN|TAMAN|\bLOT\b|\b\d{5}\b/i.test(t);
+      const cands = L.filter(l => !isInfo(l.text) && /[A-Za-z]{3}/.test(l.text));
+      if (cands.length) {
+        const maxH = Math.max(...cands.map(l => l.h));
+        const big = cands.filter(l => l.h >= maxH * 0.6);
+        out.nama = big.map(l => tidyName(l.text)).filter(Boolean).join(" ").slice(0, 80) || null;
+      }
+    }
+    return out;
+  }
+
+  const api = { detect, parseSsm, parsePbt, parseSign, dateFrom, oldSsm, newSsm };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Parse = api;
 })(typeof self !== "undefined" ? self : this);
- 

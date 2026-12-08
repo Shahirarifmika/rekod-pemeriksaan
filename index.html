@@ -85,6 +85,8 @@ textarea{min-height:64px;resize:vertical}
 @media (max-width:420px){.docs{grid-template-columns:1fr}}
 .doc{background:var(--surface);border:1px dashed var(--line);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0}
 .doc.has{border-style:solid;border-color:var(--accent)}
+.doc.wide{grid-column:1/-1}
+.doc.wide .thumb{aspect-ratio:16/7}
 .doc .lbl{font-weight:600}
 .doc .hint{color:var(--muted);font-size:.8rem}
 .doc .thumb{width:100%;max-width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:6px;background:var(--bg);border:1px solid var(--line)}
@@ -208,6 +210,15 @@ textarea{min-height:64px;resize:vertical}
         <div class="row">
           <label class="btn file"><input type="file" id="in-pbt" accept="image/*" capture="environment">Snap</label>
           <label class="btn file"><input type="file" id="in-pbt-g" accept="image/*">Galeri</label>
+        </div>
+      </div>
+      <div class="doc wide" id="doc-sign">
+        <span class="lbl">Papan tanda <span class="opt">(pilihan)</span></span>
+        <span class="hint">Nama kedai, no. SSM dan no. telefon pada papan tanda. Hanya isi kotak yang masih kosong.</span>
+        <img class="thumb" id="thumb-sign" alt="Gambar papan tanda" hidden>
+        <div class="row">
+          <label class="btn file"><input type="file" id="in-sign" accept="image/*" capture="environment">Snap</label>
+          <label class="btn file"><input type="file" id="in-sign-g" accept="image/*">Galeri</label>
         </div>
       </div>
     </div>

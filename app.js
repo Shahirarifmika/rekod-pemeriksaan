@@ -1,11 +1,11 @@
 (() => {
 "use strict";
-const APP_VERSION = "1.4", APP_DATE = "20 November 2026";
+const APP_VERSION = "1.6", APP_DATE = "8 Disember 2026";
 const $ = id => document.getElementById(id);
 const P_F = ["p_nama","p_pemilik","p_ssm_baru","p_ssm","p_kp","p_tamat","p_tel","p_alamat","p_lesen","p_lesen_tamat","p_catatan"];
 const BULAN = ["Januari","Februari","Mac","April","Mei","Jun","Julai","Ogos","September","Oktober","November","Disember"];
 let inspections = [], current = null, premises = [];
-let editingPrem = null, photos = { ssm: null, pbt: null }, reading = 0, lastField = null;
+let editingPrem = null, photos = { ssm: null, pbt: null, sign: null }, reading = 0, lastField = null;
 
 // ---------------- IndexedDB ----------------
 const DB_NAME = "rekod-pemeriksaan";
@@ -179,7 +179,7 @@ function showThumb(k) { const p = photos[k], img = $("thumb-" + k); img.hidden =
 async function openPrem(p) {
   editingPrem = p;
   P_F.forEach(f => setField(f, p?.[f]));
-  for (const k of ["ssm", "pbt"]) { if (photos[k]?.url) URL.revokeObjectURL(photos[k].url); photos[k] = null; }
+  for (const k of ["ssm", "pbt", "sign"]) { if (photos[k]?.url) URL.revokeObjectURL(photos[k].url); photos[k] = null; }
   showThumb("ssm"); showThumb("pbt");
   document.querySelectorAll("#v-prem input[type=file]").forEach(i => i.value = "");
   $("pr-title").textContent = p ? `Premis ${premises.indexOf(p) + 1}` : `Premis ${premises.length + 1}`;
@@ -249,9 +249,10 @@ async function pick(kind, file) {
   if (photos[kind]?.url) URL.revokeObjectURL(photos[kind].url);
   photos[kind] = { blob, url: URL.createObjectURL(blob), saved: false, id: photos[kind]?.id };
   showThumb(kind);
-  readPhoto(kind, drawTo(im, 2200, true));
+  // Papan tanda: enjin PP-OCR (warna, 1600px). Dokumen: Tesseract (kelabu, 2200px).
+  readPhoto(kind, kind === "sign" ? drawTo(im, 1600, false) : drawTo(im, 2200, true));
 }
-["ssm", "pbt"].forEach(k => { $("in-" + k).onchange = e => pick(k, e.target.files[0]); $("in-" + k + "-g").onchange = e => pick(k, e.target.files[0]); });
+["ssm", "pbt", "sign"].forEach(k => { $("in-" + k).onchange = e => pick(k, e.target.files[0]); $("in-" + k + "-g").onchange = e => pick(k, e.target.files[0]); });
 
 // ---------------- OCR ----------------
 let workerP = null, progressCb = null;
@@ -263,25 +264,57 @@ function getWorker() {
   }).catch(e => { workerP = null; throw e; });
   return workerP;
 }
+let signW = null, signSeq = 0;
+const signJobs = new Map();
+function signRead(canvas, onStatus) {
+  if (!signW) {
+    signW = new Worker("sign-worker.js");
+    signW.onmessage = e => {
+      const m = e.data;
+      if (m.type === "status") { signJobs.forEach(j => j.onStatus && j.onStatus(m.msg)); return; }
+      const j = signJobs.get(m.id); if (!j) return; signJobs.delete(m.id);
+      m.type === "done" ? j.res(m.lines) : j.rej(new Error(m.error));
+    };
+    signW.onerror = e => { signJobs.forEach(j => j.rej(new Error(e.message || "worker"))); signJobs.clear(); signW = null; };
+  }
+  const img = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+  const id = ++signSeq;
+  return new Promise((res, rej) => {
+    signJobs.set(id, { res, rej, onStatus });
+    signW.postMessage({ id, img: { data: img.data, width: img.width, height: img.height } }, [img.data.buffer]);
+  });
+}
 function fillIfEmpty(f, v, force) { if (v == null || v === "") return; if (force || !$(f).value.trim()) setField(f, v, true); }
-async function readPhoto(kind, canvas) {
+let ocrLock = Promise.resolve();
+function readPhoto(kind, canvas) { const job = ocrLock.then(() => readPhotoNow(kind, canvas)); ocrLock = job.catch(() => {}); return job; }
+async function readPhotoNow(kind, canvas) {
   const st = $("pr-read"), bar = $("pr-prog"), fill = bar.querySelector("i");
   st.className = "status"; reading++;
   bar.hidden = false; fill.style.width = "3%";
-  st.innerHTML = `<span class="spin"></span> Membaca ${kind === "ssm" ? "sijil SSM" : "lesen PBT"}…`;
+  st.innerHTML = `<span class="spin"></span> Membaca ${{ ssm: "sijil SSM", pbt: "lesen PBT", sign: "papan tanda" }[kind]}…`;
   progressCb = m => {
     if (m.status === "recognizing text") fill.style.width = Math.round(10 + m.progress * 90) + "%";
     else if (/loading|initializ/.test(m.status)) { st.innerHTML = `<span class="spin"></span> Menyediakan pembaca teks (kali pertama sahaja)…`; fill.style.width = Math.round(3 + (m.progress || 0) * 7) + "%"; }
   };
   try {
-    const w = await getWorker();
-    st.innerHTML = `<span class="spin"></span> Membaca ${kind === "ssm" ? "sijil SSM" : "lesen PBT"}…`;
-    const { data } = await w.recognize(canvas);
+    let data, lines = null;
+    if (kind === "sign") {
+      fill.style.width = "10%";
+      lines = await signRead(canvas, msg => {
+        if (msg === "load") st.innerHTML = `<span class="spin"></span> Menyediakan pembaca papan tanda (kali pertama sahaja, ~30 MB)…`;
+        else { st.innerHTML = `<span class="spin"></span> Membaca papan tanda…`; fill.style.width = "40%"; }
+      });
+      data = { text: lines.map(l => l.text).join("\n") };
+    } else {
+      const w = await getWorker();
+      st.innerHTML = `<span class="spin"></span> Membaca ${{ ssm: "sijil SSM", pbt: "lesen PBT" }[kind]}…`;
+      ({ data } = await w.recognize(canvas));
+    }
     const text = data.text || "";
     showLines(text);
     const type = Parse.detect(text);
     const notes = [];
-    if (type && type !== kind) notes.push(kind === "ssm" ? "Gambar ini nampak macam lesen PBT, bukan sijil SSM." : "Gambar ini nampak macam sijil SSM, bukan lesen PBT.");
+    if (kind !== "sign" && type && type !== kind) notes.push(kind === "ssm" ? "Gambar ini nampak macam lesen PBT, bukan sijil SSM." : "Gambar ini nampak macam sijil SSM, bukan lesen PBT.");
     if (kind === "ssm") {
       const v = Parse.parseSsm(text);
       fillIfEmpty("p_nama", v.nama, true);
@@ -290,6 +323,11 @@ async function readPhoto(kind, canvas) {
       fillIfEmpty("p_alamat", v.alamat, true);
       if (!v.tamat) notes.push("Tarikh tamat tidak dijumpai.");
       if (!v.nama) notes.push("Nama tidak dijumpai.");
+    } else if (kind === "sign") {
+      const v = Parse.parseSign(lines);
+      fillIfEmpty("p_nama", v.nama); fillIfEmpty("p_ssm_baru", v.no_baru); fillIfEmpty("p_ssm", v.no_lama);
+      fillIfEmpty("p_tel", v.tel); fillIfEmpty("p_alamat", v.alamat);
+      if (!v.no_baru && !v.no_lama) notes.push("Tiada no. SSM dijumpai. Jika tulisan \u201cDIMILIKI OLEH\u201d kecil, snap semula lebih dekat (zoom).");
     } else {
       const v = Parse.parsePbt(text);
       fillIfEmpty("p_pemilik", v.pemilik, true); fillIfEmpty("p_kp", v.kp, true);
