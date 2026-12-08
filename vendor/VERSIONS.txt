@@ -3,3 +3,5 @@ tesseract.js-core 5.1.1 Apache-2.0
 jspdf 2.5.1 MIT
 jspdf-autotable 3.8.2 MIT
 xlsx 0.18.5 Apache-2.0
+onnxruntime-web 1.31.1 MIT (vendor/ort)
+PaddleOCR PP-OCRv4 det/rec (ONNX, via @gutenye/ocr-models 1.4.2) Apache-2.0 (vendor/paddle)
