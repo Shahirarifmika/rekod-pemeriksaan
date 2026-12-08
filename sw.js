@@ -1,5 +1,5 @@
 // Simpan semua fail apps dalam telefon supaya boleh dibuka tanpa internet.
-const VERSION = "v1.6";
+const VERSION = "v1.7";
 const LAZY_CACHE = "lazy-1"; // fail besar kekal walaupun app dikemas kini
 const CORE = [
   "./", "index.html", "app.js", "parse.js", "pocr.js", "sign-worker.js", "manifest.webmanifest",
