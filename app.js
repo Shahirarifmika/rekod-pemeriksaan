@@ -1,10 +1,11 @@
 (() => {
 "use strict";
-const APP_VERSION = "1.6", APP_DATE = "8 Disember 2026";
+const APP_VERSION = "1.7", APP_DATE = "8 Disember 2026";
 const $ = id => document.getElementById(id);
 const P_F = ["p_nama","p_pemilik","p_ssm_baru","p_ssm","p_kp","p_tamat","p_tel","p_alamat","p_lesen","p_lesen_tamat","p_catatan"];
 const BULAN = ["Januari","Februari","Mac","April","Mei","Jun","Julai","Ogos","September","Oktober","November","Disember"];
 let inspections = [], current = null, premises = [];
+let formGen = 0, src = {}; // src: dari mana nilai kotak datang (ssm/pbt/sign/old/manual)
 let editingPrem = null, photos = { ssm: null, pbt: null, sign: null }, reading = 0, lastField = null;
 
 // ---------------- IndexedDB ----------------
@@ -177,10 +178,10 @@ $("in-del-yes").onclick = async () => {
 function setField(f, v, mark) { const el = $(f); el.value = v == null ? "" : String(v); el.classList.toggle("filled", !!mark && !!el.value); }
 function showThumb(k) { const p = photos[k], img = $("thumb-" + k); img.hidden = !p; if (p) img.src = p.url; $("doc-" + k).classList.toggle("has", !!p); }
 async function openPrem(p) {
-  editingPrem = p;
-  P_F.forEach(f => setField(f, p?.[f]));
+  editingPrem = p; formGen++; src = {};
+  P_F.forEach(f => { setField(f, p?.[f]); if (p?.[f]) src[f] = "old"; });
   for (const k of ["ssm", "pbt", "sign"]) { if (photos[k]?.url) URL.revokeObjectURL(photos[k].url); photos[k] = null; }
-  showThumb("ssm"); showThumb("pbt");
+  showThumb("ssm"); showThumb("pbt"); showThumb("sign");
   document.querySelectorAll("#v-prem input[type=file]").forEach(i => i.value = "");
   $("pr-title").textContent = p ? `Premis ${premises.indexOf(p) + 1}` : `Premis ${premises.length + 1}`;
   $("pr-read").className = "status"; $("pr-read").textContent = "";
@@ -203,7 +204,7 @@ function renderBanner() {
 }
 function setTarget(f) { if (lastField) $(lastField).classList.remove("target"); lastField = f; if (f) $(f).classList.add("target"); }
 P_F.forEach(f => {
-  $(f).addEventListener("input", () => { $(f).classList.remove("filled"); renderBanner(); });
+  $(f).addEventListener("input", () => { $(f).classList.remove("filled"); src[f] = "manual"; renderBanner(); });
   $(f).addEventListener("focus", () => setTarget(f));
 });
 
@@ -218,7 +219,7 @@ $("pr-lines").addEventListener("click", e => {
   else if (lastField === "p_ssm_baru") v = Parse.newSsm(v) || v;
   else if (lastField === "p_kp") { const m = v.replace(/[\s-]/g, "").match(/\d{12}/); if (m) v = m[0]; }
   else if (el.tagName === "TEXTAREA" && el.value && lastField === "p_alamat") v = el.value + ", " + v;
-  setField(lastField, v, true); renderBanner();
+  setField(lastField, v, true); src[lastField] = "manual"; renderBanner();
   toast("Diisi");
 });
 
@@ -284,10 +285,20 @@ function signRead(canvas, onStatus) {
     signW.postMessage({ id, img: { data: img.data, width: img.width, height: img.height } }, [img.data.buffer]);
   });
 }
-function fillIfEmpty(f, v, force) { if (v == null || v === "") return; if (force || !$(f).value.trim()) setField(f, v, true); }
+// Gambar terbaru ganti maklumat dari gambar lama. Sijil SSM hanya diganti oleh sijil SSM.
+// Nilai yang ditaip sendiri tidak diganti.
+const RANK = { old: 0, pbt: 1, sign: 1, ssm: 2 };
+function fillFrom(kind, f, v) {
+  if (v == null || v === "") return;
+  const cur = src[f], empty = !$(f).value.trim();
+  if (empty || cur === kind || (cur !== "manual" && (RANK[cur] ?? 0) <= RANK[kind])) { setField(f, v, true); src[f] = kind; }
+}
+// Snap semula dokumen sama: buang dahulu maklumat dari gambar lama jenis itu
+function clearFrom(kind) { P_F.forEach(f => { if (src[f] === kind) { setField(f, ""); delete src[f]; } }); }
 let ocrLock = Promise.resolve();
-function readPhoto(kind, canvas) { const job = ocrLock.then(() => readPhotoNow(kind, canvas)); ocrLock = job.catch(() => {}); return job; }
-async function readPhotoNow(kind, canvas) {
+function readPhoto(kind, canvas) { const gen = formGen; const job = ocrLock.then(() => readPhotoNow(kind, canvas, gen)); ocrLock = job.catch(() => {}); return job; }
+async function readPhotoNow(kind, canvas, gen) {
+  if (gen !== formGen) return; // gambar dari premis sebelum ini: tidak dibaca
   const st = $("pr-read"), bar = $("pr-prog"), fill = bar.querySelector("i");
   st.className = "status"; reading++;
   bar.hidden = false; fill.style.width = "3%";
@@ -310,6 +321,9 @@ async function readPhotoNow(kind, canvas) {
       st.innerHTML = `<span class="spin"></span> Membaca ${{ ssm: "sijil SSM", pbt: "lesen PBT" }[kind]}…`;
       ({ data } = await w.recognize(canvas));
     }
+    if (gen !== formGen) { st.textContent = ""; return; } // borang sudah bertukar ke premis lain: buang hasil lama
+    const F = (f, v) => fillFrom(kind, f, v);
+    clearFrom(kind);
     const text = data.text || "";
     showLines(text);
     const type = Parse.detect(text);
@@ -317,22 +331,22 @@ async function readPhotoNow(kind, canvas) {
     if (kind !== "sign" && type && type !== kind) notes.push(kind === "ssm" ? "Gambar ini nampak macam lesen PBT, bukan sijil SSM." : "Gambar ini nampak macam sijil SSM, bukan lesen PBT.");
     if (kind === "ssm") {
       const v = Parse.parseSsm(text);
-      fillIfEmpty("p_nama", v.nama, true);
-      fillIfEmpty("p_ssm_baru", v.no_baru, true); fillIfEmpty("p_ssm", v.no_lama, true);
-      fillIfEmpty("p_tamat", v.tamat, true);
-      fillIfEmpty("p_alamat", v.alamat, true);
+      F("p_nama", v.nama);
+      F("p_ssm_baru", v.no_baru); F("p_ssm", v.no_lama);
+      F("p_tamat", v.tamat);
+      F("p_alamat", v.alamat);
       if (!v.tamat) notes.push("Tarikh tamat tidak dijumpai.");
       if (!v.nama) notes.push("Nama tidak dijumpai.");
     } else if (kind === "sign") {
       const v = Parse.parseSign(lines);
-      fillIfEmpty("p_nama", v.nama); fillIfEmpty("p_ssm_baru", v.no_baru); fillIfEmpty("p_ssm", v.no_lama);
-      fillIfEmpty("p_tel", v.tel); fillIfEmpty("p_alamat", v.alamat);
+      F("p_nama", v.nama); F("p_ssm_baru", v.no_baru); F("p_ssm", v.no_lama);
+      F("p_tel", v.tel); F("p_alamat", v.alamat);
       if (!v.no_baru && !v.no_lama) notes.push("Tiada no. SSM dijumpai. Jika tulisan \u201cDIMILIKI OLEH\u201d kecil, snap semula lebih dekat (zoom).");
     } else {
       const v = Parse.parsePbt(text);
-      fillIfEmpty("p_pemilik", v.pemilik, true); fillIfEmpty("p_kp", v.kp, true);
-      fillIfEmpty("p_nama", v.nama_syarikat); fillIfEmpty("p_ssm_baru", v.no_baru); fillIfEmpty("p_ssm", v.no_lama);
-      fillIfEmpty("p_lesen", v.no_lesen, true); fillIfEmpty("p_lesen_tamat", v.tamat, true); fillIfEmpty("p_alamat", v.alamat);
+      F("p_pemilik", v.pemilik); F("p_kp", v.kp);
+      F("p_nama", v.nama_syarikat); F("p_ssm_baru", v.no_baru); F("p_ssm", v.no_lama);
+      F("p_lesen", v.no_lesen); F("p_lesen_tamat", v.tamat); F("p_alamat", v.alamat);
     }
     const filled = document.querySelectorAll("#v-prem .filled").length;
     st.textContent = (filled ? "Siap. Kotak hijau diisi dari gambar, sila semak. " : "Teks sukar dibaca. ")
